@@ -1,0 +1,102 @@
+name: Release (macOS)
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      attach_tag:
+        description: "Existing tag to attach the macOS builds to (e.g. v0.1.4-mac). Leave empty to only upload workflow artifacts."
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+env:
+  NODE_VERSION: "22"
+  PNPM_VERSION: "10"
+
+jobs:
+  macos:
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout CubeControl app
+        uses: actions/checkout@v4
+        with:
+          path: tonehub-app
+
+      - name: Checkout ToneHub core
+        uses: actions/checkout@v4
+        with:
+          repository: MrGariZack/cubecontrol
+          path: Tonehub
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: ${{ env.PNPM_VERSION }}
+
+      - name: Build hardware core
+        working-directory: Tonehub
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm build
+
+      - name: Install app deps
+        working-directory: tonehub-app
+        run: pnpm install --frozen-lockfile
+
+      - name: Typecheck desktop
+        working-directory: tonehub-app
+        run: pnpm --filter @tonehub/desktop typecheck
+
+      - name: Build macOS dmg + zip (arm64 + x64, unsigned)
+        working-directory: tonehub-app
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: "false"
+        run: pnpm desktop:dist:mac
+
+      - name: Collect artifacts
+        run: |
+          set -euo pipefail
+          mkdir -p artifacts
+          find tonehub-app/apps/desktop/out -maxdepth 1 \( -name '*.dmg' -o -name '*-mac*.zip' \) -exec cp {} artifacts/ \;
+          ls -lh artifacts
+          test -n "$(find artifacts -name '*.dmg' -print -quit)"
+
+      - name: Upload artifacts (workflow)
+        uses: actions/upload-artifact@v4
+        with:
+          name: cubecontrol-macos
+          path: |
+            artifacts/*.dmg
+            artifacts/*.zip
+
+      - name: Attach macOS builds to GitHub Release
+        if: startsWith(github.ref, 'refs/tags/') || github.event.inputs.attach_tag != ''
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.event.inputs.attach_tag || github.ref_name }}
+          files: |
+            artifacts/*.dmg
+            artifacts/*.zip
+          body: |
+            **macOS** (unsigned, ad-hoc signed)
+            - `CubeControl-*-mac-arm64.dmg` — Apple Silicon (M1/M2/M3/M4)
+            - `CubeControl-*-mac-x64.dmg` — Intel Macs
+
+            First launch: drag CubeControl to Applications, then run
+            `xattr -cr /Applications/CubeControl.app` in Terminal
+            (or right-click → Open). See README-mac.md.
+
+            Unofficial CUBE Baby editor. **Read SAFETY before IR ROM writes.**
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
